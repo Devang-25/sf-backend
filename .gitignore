@@ -10,3 +10,6 @@ venv/
 .DS_Store
 /.claude/
 /.qodo/
+
+# local copy of the challenge brief, not part of the project
+*.pdf
