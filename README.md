@@ -108,10 +108,42 @@ also read):
 
 ```
 first_name, last_name, email, phone, company, job_title,
-address, city, state, postal_code, country, notes
+address, city, state, postal_code, country, notes, photo
 ```
 
 Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC).
+
+`photo` is a profile picture held as a base64 `data:` URL — `image/png`, `image/jpeg`,
+or `image/webp`, up to 256 KiB decoded. It is stored inline rather than as a file
+because the service is deliberately dependency-free and defaults to an in-process
+database; there is no filesystem or bucket to write to. Clients that get `null`
+should fall back to the contact's initials.
+
+The cap is sized for an avatar rather than a photograph, which also bounds how
+large a page of contacts can get: `GET /api/v1/contacts` returns each contact's
+photo inline, so at the maximum `limit` of 200 a response is bounded by roughly
+68 MB rather than being unbounded. If you raise the cap or expect large pages,
+move the image to a dedicated `GET /api/v1/contacts/{id}/photo` endpoint and
+return a URL in the list instead.
+
+### Upgrading a persistent database
+
+`init_db()` calls `create_all()`, which creates missing *tables* but never adds
+columns to an existing one. The default in-memory database is rebuilt on every
+boot so this never comes up, but if you have pointed `CONTACTS_DATABASE_URL` at a
+file or Postgres and are upgrading from a build before `photo` existed, add the
+column once by hand:
+
+```sql
+ALTER TABLE contacts ADD COLUMN photo TEXT;
+```
+
+The project ships no migration framework, so schema changes on persistent
+deployments are manual by design.
+
+Note that `PUT` replaces the whole record, so a client editing a contact must send
+the existing `photo` back or it will be cleared. Use `PATCH` to change a subset of
+fields and leave the photo untouched.
 
 ### List query parameters
 

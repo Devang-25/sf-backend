@@ -1,6 +1,82 @@
+import base64
+import binascii
+import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator
+
+# A contact photo travels as a `data:` URL so a client can bind it straight to an
+# <img src>. Only raster formats a browser renders inline are allowed — notably
+# not SVG, which can carry script and would execute if ever rendered inline.
+PHOTO_MIME_TYPES = ("image/png", "image/jpeg", "image/webp")
+
+# Sized for an avatar, not for a photograph. The only writer downscales to a
+# 512px longest edge before encoding, which lands around 40 KB; this leaves ample
+# headroom while keeping a full page of contacts a sane response size.
+MAX_PHOTO_BYTES = 262_144  # 256 KiB decoded
+
+_PHOTO_DATA_URL = re.compile(
+    r"^data:(?P<mime>image/(?:png|jpeg|webp));base64,(?P<payload>[A-Za-z0-9+/]+={0,2})$"
+)
+
+
+def _is_webp(data: bytes) -> bool:
+    # `RIFF` alone is not enough — WAV and AVI are RIFF containers too. What
+    # identifies a WebP is the `WEBP` FourCC at bytes 8-11, after the 4-byte
+    # size field. https://developers.google.com/speed/webp/docs/riff_container
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+# Content checks, so a caller cannot label a payload `image/png` and have
+# something else stored under that MIME type.
+_CONTENT_CHECKS: dict[str, Callable[[bytes], bool]] = {
+    "image/png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    "image/webp": _is_webp,
+}
+
+# A 1x1 transparent PNG — small enough to keep the OpenAPI examples readable while
+# still being a genuinely valid value.
+_EXAMPLE_PHOTO = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA"
+    "DUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+PHOTO_DESCRIPTION = (
+    "Profile picture as a base64 `data:` URL, e.g. `data:image/png;base64,iVBORw0…`. "
+    f"Allowed types: {', '.join(PHOTO_MIME_TYPES)}. Maximum {MAX_PHOTO_BYTES // 1024} KiB "
+    "once decoded. Omit or send `null` for no photo — clients fall back to initials."
+)
+
+
+def validate_photo_data_url(value: str | None) -> str | None:
+    """Shared by every schema that accepts a photo. Returns the value unchanged."""
+    if value is None:
+        return None
+
+    match = _PHOTO_DATA_URL.match(value)
+    if match is None:
+        raise ValueError(
+            "photo must be a base64 data URL of type " + ", ".join(PHOTO_MIME_TYPES)
+        )
+
+    try:
+        decoded = base64.b64decode(match.group("payload"), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("photo is not valid base64") from exc
+
+    if not decoded:
+        raise ValueError("photo is empty")
+
+    if len(decoded) > MAX_PHOTO_BYTES:
+        raise ValueError(f"photo must be {MAX_PHOTO_BYTES // 1024} KiB or smaller once decoded")
+
+    mime = match.group("mime")
+    if not _CONTENT_CHECKS[mime](decoded):
+        raise ValueError(f"photo content does not look like a valid {mime} image")
+
+    return value
 
 
 class ContactBase(BaseModel):
@@ -69,6 +145,12 @@ class ContactBase(BaseModel):
         description="Free-form notes about the contact. No length limit.",
         examples=["Met at the SF hackathon."],
     )
+    photo: str | None = Field(default=None, description=PHOTO_DESCRIPTION, examples=[_EXAMPLE_PHOTO])
+
+    @field_validator("photo")
+    @classmethod
+    def _check_photo(cls, value: str | None) -> str | None:
+        return validate_photo_data_url(value)
 
 
 _FULL_EXAMPLE = {
@@ -84,6 +166,7 @@ _FULL_EXAMPLE = {
     "postal_code": "94105",
     "country": "USA",
     "notes": "Met at the SF hackathon.",
+    "photo": _EXAMPLE_PHOTO,
 }
 _MINIMAL_EXAMPLE = {"first_name": "Grace", "last_name": "Hopper", "email": "grace@example.com"}
 
@@ -134,6 +217,12 @@ class ContactUpdate(BaseModel):
     postal_code: str | None = Field(default=None, max_length=20, description="New postal code.")
     country: str | None = Field(default=None, max_length=120, description="New country.")
     notes: str | None = Field(default=None, description="New notes; replaces the existing text.")
+    photo: str | None = Field(default=None, description=f"New photo. {PHOTO_DESCRIPTION}")
+
+    @field_validator("photo")
+    @classmethod
+    def _check_photo(cls, value: str | None) -> str | None:
+        return validate_photo_data_url(value)
 
 
 class ContactRead(ContactBase):
