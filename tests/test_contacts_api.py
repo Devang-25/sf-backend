@@ -1,3 +1,7 @@
+import base64
+
+from app.schemas import MAX_PHOTO_BYTES
+
 BASE = "/api/v1/contacts"
 
 
@@ -144,3 +148,83 @@ def test_delete_contact(client, payload):
 def test_root_lists_entrypoints(client):
     body = client.get("/").json()
     assert body["contacts"] == BASE
+
+
+# --------------------------------------------------------------------------- #
+# Contact photo                                                                #
+# --------------------------------------------------------------------------- #
+
+PNG = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA"
+    "DUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
+def test_photo_is_optional_and_defaults_to_null(client, payload):
+    body = client.post(BASE, json=payload).json()
+    assert body["photo"] is None
+
+
+def test_create_contact_with_photo(client, payload):
+    response = client.post(BASE, json={**payload, "photo": PNG})
+    assert response.status_code == 201
+    assert response.json()["photo"] == PNG
+
+
+def test_photo_survives_a_round_trip(client, payload):
+    contact_id = client.post(BASE, json={**payload, "photo": PNG}).json()["id"]
+    assert client.get(f"{BASE}/{contact_id}").json()["photo"] == PNG
+
+
+def test_photo_rejects_a_disallowed_mime_type(client, payload):
+    # SVG can carry script, so it is deliberately outside the allow-list.
+    svg = "data:image/svg+xml;base64,PHN2Zy8+"
+    assert client.post(BASE, json={**payload, "photo": svg}).status_code == 422
+
+
+def test_photo_rejects_a_non_data_url(client, payload):
+    response = client.post(BASE, json={**payload, "photo": "https://example.com/a.png"})
+    assert response.status_code == 422
+
+
+def test_photo_rejects_invalid_base64(client, payload):
+    response = client.post(BASE, json={**payload, "photo": "data:image/png;base64,!!!!"})
+    assert response.status_code == 422
+
+
+def test_photo_rejects_content_that_does_not_match_its_mime_type(client, payload):
+    # Valid base64, correctly labelled png, but the bytes are not a png.
+    liar = "data:image/png;base64,aGVsbG8gd29ybGQ="
+    assert client.post(BASE, json={**payload, "photo": liar}).status_code == 422
+
+
+def test_photo_rejects_an_oversized_image(client, payload):
+    oversized = b"\x89PNG\r\n\x1a\n" + b"\x00" * MAX_PHOTO_BYTES
+    encoded = base64.b64encode(oversized).decode()
+    response = client.post(BASE, json={**payload, "photo": f"data:image/png;base64,{encoded}"})
+    assert response.status_code == 422
+
+
+def test_put_clears_an_omitted_photo(client, payload):
+    """PUT is a documented full replacement — the frontend must resend the photo."""
+    contact_id = client.post(BASE, json={**payload, "photo": PNG}).json()["id"]
+    response = client.put(
+        f"{BASE}/{contact_id}",
+        json={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com"},
+    )
+    assert response.status_code == 200
+    assert response.json()["photo"] is None
+
+
+def test_patch_leaves_an_untouched_photo_alone(client, payload):
+    contact_id = client.post(BASE, json={**payload, "photo": PNG}).json()["id"]
+    response = client.patch(f"{BASE}/{contact_id}", json={"job_title": "Chief Engineer"})
+    assert response.status_code == 200
+    assert response.json()["photo"] == PNG
+
+
+def test_patch_can_clear_a_photo(client, payload):
+    contact_id = client.post(BASE, json={**payload, "photo": PNG}).json()["id"]
+    response = client.patch(f"{BASE}/{contact_id}", json={"photo": None})
+    assert response.status_code == 200
+    assert response.json()["photo"] is None

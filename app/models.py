@@ -31,6 +31,11 @@ class Contact(Base):
 
     notes: Mapped[str | None] = mapped_column(Text)
 
+    # Profile picture as a `data:` URL. The service is deliberately dependency-free
+    # (see README) and the default database is in-process, so there is nowhere to
+    # put a file; the schema layer caps the decoded size to keep rows sane.
+    photo: Mapped[str | None] = mapped_column(Text)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
     )

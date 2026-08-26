@@ -108,10 +108,20 @@ also read):
 
 ```
 first_name, last_name, email, phone, company, job_title,
-address, city, state, postal_code, country, notes
+address, city, state, postal_code, country, notes, photo
 ```
 
 Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC).
+
+`photo` is a profile picture held as a base64 `data:` URL — `image/png`, `image/jpeg`,
+or `image/webp`, up to 1 MiB decoded. It is stored inline rather than as a file
+because the service is deliberately dependency-free and defaults to an in-process
+database; there is no filesystem or bucket to write to. Clients that get `null`
+should fall back to the contact's initials.
+
+Note that `PUT` replaces the whole record, so a client editing a contact must send
+the existing `photo` back or it will be cleared. Use `PATCH` to change a subset of
+fields and leave the photo untouched.
 
 ### List query parameters
 
