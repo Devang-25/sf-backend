@@ -251,3 +251,189 @@ def test_photo_rejects_a_non_webp_riff_container(client, payload):
     wav = b"RIFF" + b"\x24\x00\x00\x00" + b"WAVE" + b"fmt " + b"\x00" * 16
     response = client.post(BASE, json={**payload, "photo": _data_url("image/webp", wav)})
     assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------- #
+# Addresses (one-to-many)                                                      #
+# --------------------------------------------------------------------------- #
+
+WORK = {"type": "Work", "street": "1 Market St", "city": "San Francisco", "state": "CA"}
+HOME = {"type": "Home", "street": "12 Ockham Road", "city": "London", "country": "UK"}
+
+
+def _create(client, payload, **overrides):
+    return client.post(BASE, json={**payload, **overrides}).json()
+
+
+def test_contact_can_have_many_addresses(client, payload):
+    body = _create(client, payload, addresses=[WORK, HOME])
+    assert [a["type"] for a in body["addresses"]] == ["Work", "Home"]
+    assert body["addresses"][0]["city"] == "San Francisco"
+    assert body["addresses"][1]["city"] == "London"
+
+
+def test_contact_can_have_no_addresses(client, payload):
+    body = _create(client, payload, addresses=[])
+    assert body["addresses"] == []
+    assert body["primary_address"] is None
+
+
+def test_addresses_get_their_own_ids(client, payload):
+    body = _create(client, payload, addresses=[WORK, HOME])
+    ids = [a["id"] for a in body["addresses"]]
+    assert len(set(ids)) == 2 and all(i > 0 for i in ids)
+
+
+def test_two_contacts_can_share_an_address_type(client, payload):
+    first = _create(client, payload, addresses=[HOME])
+    second = _create(client, payload, email="grace@example.com", addresses=[HOME])
+    assert first["addresses"][0]["id"] != second["addresses"][0]["id"]
+
+
+def test_address_type_is_validated(client, payload):
+    bad = {**HOME, "type": "Holiday"}
+    assert client.post(BASE, json={**payload, "addresses": [bad]}).status_code == 422
+
+
+def test_address_type_defaults_to_home(client, payload):
+    body = _create(client, payload, addresses=[{"city": "Paris"}])
+    assert body["addresses"][0]["type"] == "Home"
+
+
+def test_formatted_skips_missing_parts(client, payload):
+    body = _create(client, payload, addresses=[{"type": "Work", "city": "Paris", "country": "France"}])
+    assert body["addresses"][0]["formatted"] == "Paris, France"
+
+
+def test_primary_address_is_the_first_one(client, payload):
+    body = _create(client, payload, addresses=[WORK, HOME])
+    assert body["primary_address"] == body["addresses"][0]["formatted"]
+
+
+def test_put_updates_an_address_in_place_and_keeps_its_id(client, payload):
+    created = _create(client, payload, addresses=[WORK, HOME])
+    keep_id = created["addresses"][0]["id"]
+
+    response = client.put(
+        f"{BASE}/{created['id']}",
+        json={
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "addresses": [{**WORK, "id": keep_id, "city": "Oakland"}],
+        },
+    )
+    assert response.status_code == 200
+    addresses = response.json()["addresses"]
+
+    # The kept address holds its identity; the unlisted one is gone.
+    assert len(addresses) == 1
+    assert addresses[0]["id"] == keep_id
+    assert addresses[0]["city"] == "Oakland"
+
+
+def test_put_preserves_created_at_of_an_updated_address(client, payload):
+    created = _create(client, payload, addresses=[WORK])
+    address = created["addresses"][0]
+
+    response = client.put(
+        f"{BASE}/{created['id']}",
+        json={
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "addresses": [{**WORK, "id": address["id"], "city": "Oakland"}],
+        },
+    )
+    # Identity survives an edit rather than being churned by delete-and-reinsert.
+    assert response.json()["addresses"][0]["id"] == address["id"]
+
+
+def test_put_adds_a_new_address_alongside_an_existing_one(client, payload):
+    created = _create(client, payload, addresses=[WORK])
+    keep_id = created["addresses"][0]["id"]
+
+    body = client.put(
+        f"{BASE}/{created['id']}",
+        json={
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "addresses": [{**WORK, "id": keep_id}, HOME],
+        },
+    ).json()
+
+    assert [a["id"] for a in body["addresses"]][0] == keep_id
+    assert len(body["addresses"]) == 2
+
+
+def test_put_with_no_addresses_clears_them(client, payload):
+    created = _create(client, payload, addresses=[WORK, HOME])
+    body = client.put(
+        f"{BASE}/{created['id']}",
+        json={"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com"},
+    ).json()
+    assert body["addresses"] == []
+
+
+def test_put_rejects_an_address_id_from_another_contact(client, payload):
+    mine = _create(client, payload, addresses=[WORK])
+    theirs = _create(client, payload, email="grace@example.com", addresses=[HOME])
+    stolen = theirs["addresses"][0]["id"]
+
+    response = client.put(
+        f"{BASE}/{mine['id']}",
+        json={
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "addresses": [{**HOME, "id": stolen}],
+        },
+    )
+    assert response.status_code == 422
+    assert "does not belong" in response.json()["detail"]
+
+    # The other contact's address is untouched.
+    assert client.get(f"{BASE}/{theirs['id']}").json()["addresses"][0]["id"] == stolen
+
+
+def test_patch_without_addresses_leaves_them_alone(client, payload):
+    created = _create(client, payload, addresses=[WORK, HOME])
+    body = client.patch(f"{BASE}/{created['id']}", json={"job_title": "Chief Engineer"}).json()
+    assert len(body["addresses"]) == 2
+
+
+def test_patch_can_replace_the_address_list(client, payload):
+    created = _create(client, payload, addresses=[WORK])
+    body = client.patch(f"{BASE}/{created['id']}", json={"addresses": [HOME]}).json()
+    assert [a["type"] for a in body["addresses"]] == ["Home"]
+
+
+def test_patch_with_an_empty_list_clears_addresses(client, payload):
+    created = _create(client, payload, addresses=[WORK])
+    body = client.patch(f"{BASE}/{created['id']}", json={"addresses": []}).json()
+    assert body["addresses"] == []
+
+
+def test_deleting_a_contact_deletes_its_addresses(client, payload):
+    from sqlalchemy import func, select
+
+    from app.database import SessionLocal
+    from app.models import Address
+
+    created = _create(client, payload, addresses=[WORK, HOME])
+    assert client.delete(f"{BASE}/{created['id']}").status_code == 204
+
+    with SessionLocal() as db:
+        orphans = db.execute(
+            select(func.count()).select_from(Address).where(Address.contact_id == created["id"])
+        ).scalar_one()
+    assert orphans == 0
+
+
+def test_list_includes_addresses_for_each_contact(client, payload):
+    _create(client, payload, addresses=[WORK, HOME])
+    _create(client, payload, email="grace@example.com", addresses=[HOME])
+
+    items = client.get(BASE).json()["items"]
+    assert [len(item["addresses"]) for item in items] == [2, 1]

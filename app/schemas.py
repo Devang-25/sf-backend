@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator
 
+from app.models import AddressType
+
 # A contact photo travels as a `data:` URL so a client can bind it straight to an
 # <img src>. Only raster formats a browser renders inline are allowed — notably
 # not SVG, which can carry script and would execute if ever rendered inline.
@@ -79,6 +81,65 @@ def validate_photo_data_url(value: str | None) -> str | None:
     return value
 
 
+class AddressBase(BaseModel):
+    """The parts of a postal address, plus what the address is for."""
+
+    type: AddressType = Field(
+        default=AddressType.HOME,
+        description="What this address is for. One of `Home`, `Work`, or `Other`.",
+        examples=[AddressType.WORK],
+    )
+    street: str | None = Field(
+        default=None,
+        max_length=300,
+        description="Street address, including unit or suite.",
+        examples=["1 Market St, Suite 400"],
+    )
+    city: str | None = Field(default=None, max_length=120, description="City or locality.", examples=["San Francisco"])
+    state: str | None = Field(
+        default=None, max_length=120, description="State, province, or region.", examples=["CA"]
+    )
+    postal_code: str | None = Field(
+        default=None, max_length=20, description="Postal or ZIP code.", examples=["94105"]
+    )
+    country: str | None = Field(default=None, max_length=120, description="Country name.", examples=["USA"])
+
+
+class AddressWrite(AddressBase):
+    """
+    One address inside a contact create or replace body.
+
+    Include `id` to keep an existing address (it is updated in place, preserving
+    its identity and `created_at`). Omit `id` to add a new one. Any address the
+    contact currently has that is *not* listed is deleted.
+    """
+
+    id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Id of an existing address on this contact to update. Omit to create a new one.",
+        examples=[1],
+    )
+
+
+class AddressRead(AddressBase):
+    """A stored address."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(description="Server-assigned identifier.", examples=[1])
+
+    @computed_field(
+        description="The address on one line, skipping the parts that are not set.",
+        examples=["1 Market St, Suite 400, San Francisco, CA 94105, USA"],
+    )
+    @property
+    def formatted(self) -> str:
+        region = " ".join(part for part in (self.state, self.postal_code) if part)
+        parts = [self.street, self.city, region or None, self.country]
+        return ", ".join(part for part in parts if part and part.strip())
+
+
 class ContactBase(BaseModel):
     """Fields shared by every contact request and response."""
 
@@ -120,26 +181,6 @@ class ContactBase(BaseModel):
         description="Role held at the company.",
         examples=["Mathematician"],
     )
-    address: str | None = Field(
-        default=None,
-        max_length=300,
-        description="Street address, including unit or suite.",
-        examples=["1 Market St, Suite 400"],
-    )
-    city: str | None = Field(default=None, max_length=120, description="City or locality.", examples=["San Francisco"])
-    state: str | None = Field(
-        default=None,
-        max_length=120,
-        description="State, province, or region.",
-        examples=["CA"],
-    )
-    postal_code: str | None = Field(
-        default=None,
-        max_length=20,
-        description="Postal or ZIP code.",
-        examples=["94105"],
-    )
-    country: str | None = Field(default=None, max_length=120, description="Country name.", examples=["USA"])
     notes: str | None = Field(
         default=None,
         description="Free-form notes about the contact. No length limit.",
@@ -160,11 +201,16 @@ _FULL_EXAMPLE = {
     "phone": "+1-415-555-0101",
     "company": "Analytical Engines",
     "job_title": "Mathematician",
-    "address": "1 Market St, Suite 400",
-    "city": "San Francisco",
-    "state": "CA",
-    "postal_code": "94105",
-    "country": "USA",
+    "addresses": [
+        {
+            "type": "Work",
+            "street": "1 Market St, Suite 400",
+            "city": "San Francisco",
+            "state": "CA",
+            "postal_code": "94105",
+            "country": "USA",
+        }
+    ],
     "notes": "Met at the SF hackathon.",
     "photo": _EXAMPLE_PHOTO,
 }
@@ -176,6 +222,11 @@ class ContactCreate(ContactBase):
 
     model_config = ConfigDict(json_schema_extra={"examples": [_FULL_EXAMPLE, _MINIMAL_EXAMPLE]})
 
+    addresses: list[AddressWrite] = Field(
+        default_factory=list,
+        description="Addresses to create with the contact. A contact may have any number.",
+    )
+
 
 class ContactReplace(ContactBase):
     """
@@ -186,6 +237,15 @@ class ContactReplace(ContactBase):
     """
 
     model_config = ConfigDict(json_schema_extra={"examples": [_FULL_EXAMPLE]})
+
+    addresses: list[AddressWrite] = Field(
+        default_factory=list,
+        description=(
+            "The contact's complete set of addresses after this call. Entries with "
+            "an `id` are updated in place; entries without one are created; any "
+            "address not listed is deleted."
+        ),
+    )
 
 
 class ContactUpdate(BaseModel):
@@ -211,11 +271,14 @@ class ContactUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=40, description="New phone number.")
     company: str | None = Field(default=None, max_length=200, description="New company.")
     job_title: str | None = Field(default=None, max_length=200, description="New job title.")
-    address: str | None = Field(default=None, max_length=300, description="New street address.")
-    city: str | None = Field(default=None, max_length=120, description="New city.")
-    state: str | None = Field(default=None, max_length=120, description="New state or region.")
-    postal_code: str | None = Field(default=None, max_length=20, description="New postal code.")
-    country: str | None = Field(default=None, max_length=120, description="New country.")
+    addresses: list[AddressWrite] | None = Field(
+        default=None,
+        description=(
+            "Replaces the contact's whole set of addresses, using the same rules as "
+            "`PUT`. Omit the key entirely to leave the existing addresses untouched; "
+            "send `[]` to remove them all."
+        ),
+    )
     notes: str | None = Field(default=None, description="New notes; replaces the existing text.")
     photo: str | None = Field(default=None, description=f"New photo. {PHOTO_DESCRIPTION}")
 
@@ -244,6 +307,10 @@ class ContactRead(ContactBase):
     )
 
     id: int = Field(description="Server-assigned identifier.", examples=[1])
+    addresses: list[AddressRead] = Field(
+        default_factory=list,
+        description="Every address on this contact, oldest first.",
+    )
     created_at: datetime = Field(
         description="UTC timestamp of when the contact was created.",
         examples=["2026-08-19T16:22:58.189507Z"],
@@ -264,6 +331,21 @@ class ContactRead(ContactBase):
     @property
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
+
+    @computed_field(
+        description=(
+            "The contact's first address on one line, or `null` when they have none. "
+            "Derived from `addresses` for list views — never stored, so it cannot "
+            "disagree with the addresses themselves."
+        ),
+        examples=["1 Market St, Suite 400, San Francisco, CA 94105, USA"],
+    )
+    @property
+    def primary_address(self) -> str | None:
+        for address in self.addresses:
+            if address.formatted:
+                return address.formatted
+        return None
 
 
 class ContactPage(BaseModel):
