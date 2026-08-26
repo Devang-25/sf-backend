@@ -1,6 +1,7 @@
 import base64
 import binascii
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator
@@ -9,18 +10,30 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, fie
 # <img src>. Only raster formats a browser renders inline are allowed — notably
 # not SVG, which can carry script and would execute if ever rendered inline.
 PHOTO_MIME_TYPES = ("image/png", "image/jpeg", "image/webp")
-MAX_PHOTO_BYTES = 1_048_576  # 1 MiB decoded
+
+# Sized for an avatar, not for a photograph. The only writer downscales to a
+# 512px longest edge before encoding, which lands around 40 KB; this leaves ample
+# headroom while keeping a full page of contacts a sane response size.
+MAX_PHOTO_BYTES = 262_144  # 256 KiB decoded
 
 _PHOTO_DATA_URL = re.compile(
     r"^data:(?P<mime>image/(?:png|jpeg|webp));base64,(?P<payload>[A-Za-z0-9+/]+={0,2})$"
 )
 
-# Leading bytes each allowed format must start with, so a caller cannot label a
-# payload `image/png` and have something else stored.
-_MAGIC_BYTES: dict[str, tuple[bytes, ...]] = {
-    "image/png": (b"\x89PNG\r\n\x1a\n",),
-    "image/jpeg": (b"\xff\xd8\xff",),
-    "image/webp": (b"RIFF",),
+
+def _is_webp(data: bytes) -> bool:
+    # `RIFF` alone is not enough — WAV and AVI are RIFF containers too. What
+    # identifies a WebP is the `WEBP` FourCC at bytes 8-11, after the 4-byte
+    # size field. https://developers.google.com/speed/webp/docs/riff_container
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+# Content checks, so a caller cannot label a payload `image/png` and have
+# something else stored under that MIME type.
+_CONTENT_CHECKS: dict[str, Callable[[bytes], bool]] = {
+    "image/png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    "image/webp": _is_webp,
 }
 
 # A 1x1 transparent PNG — small enough to keep the OpenAPI examples readable while
@@ -60,7 +73,7 @@ def validate_photo_data_url(value: str | None) -> str | None:
         raise ValueError(f"photo must be {MAX_PHOTO_BYTES // 1024} KiB or smaller once decoded")
 
     mime = match.group("mime")
-    if not decoded.startswith(_MAGIC_BYTES[mime]):
+    if not _CONTENT_CHECKS[mime](decoded):
         raise ValueError(f"photo content does not look like a valid {mime} image")
 
     return value

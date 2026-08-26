@@ -228,3 +228,26 @@ def test_patch_can_clear_a_photo(client, payload):
     response = client.patch(f"{BASE}/{contact_id}", json={"photo": None})
     assert response.status_code == 200
     assert response.json()["photo"] is None
+
+
+def _data_url(mime: str, raw: bytes) -> str:
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
+def test_photo_accepts_a_real_webp_container(client, payload):
+    # "RIFF" + size + "WEBP" + a VP8 chunk header is what a real WebP starts with.
+    webp = b"RIFF" + b"\x24\x00\x00\x00" + b"WEBP" + b"VP8 " + b"\x00" * 16
+    response = client.post(BASE, json={**payload, "photo": _data_url("image/webp", webp)})
+    assert response.status_code == 201
+
+
+def test_photo_rejects_a_bare_riff_payload_labelled_webp(client, payload):
+    response = client.post(BASE, json={**payload, "photo": _data_url("image/webp", b"RIFF")})
+    assert response.status_code == 422
+
+
+def test_photo_rejects_a_non_webp_riff_container(client, payload):
+    # A WAV file: RIFF container, but the FourCC at bytes 8-11 is "WAVE".
+    wav = b"RIFF" + b"\x24\x00\x00\x00" + b"WAVE" + b"fmt " + b"\x00" * 16
+    response = client.post(BASE, json={**payload, "photo": _data_url("image/webp", wav)})
+    assert response.status_code == 422
