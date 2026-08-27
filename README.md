@@ -107,11 +107,61 @@ also read):
 (case-insensitive). Everything else is optional.
 
 ```
-first_name, last_name, email, phone, company, job_title,
-address, city, state, postal_code, country, notes, photo
+first_name, last_name, email, phone, company, job_title, notes, photo, addresses
 ```
 
-Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC).
+Responses add `id`, `full_name`, `primary_address`, `created_at`, and
+`updated_at` (UTC).
+
+### Addresses
+
+A contact has **many** addresses, each in its own row in the `addresses` table with
+a foreign key back to the contact and a `type` of `Home`, `Work`, or `Other`. There
+are no flat `address`/`city`/… columns on a contact — one contact, one address was
+the old shape and it is gone.
+
+```jsonc
+{
+  "first_name": "Ada",
+  "last_name": "Lovelace",
+  "email": "ada@example.com",
+  "addresses": [
+    { "type": "Work", "street": "1 Market St", "city": "San Francisco", "state": "CA" },
+    { "type": "Home", "street": "12 Ockham Road", "city": "London", "country": "UK" }
+  ]
+}
+```
+
+Addresses are written as part of the contact rather than through their own
+endpoints, so one round trip saves a contact and its addresses together. On `PUT`
+— and on `PATCH` when you send the key — the list you supply *becomes* the
+contact's set of addresses:
+
+| Entry in the list | Effect |
+| --- | --- |
+| Carries an `id` this contact owns | That address is updated in place, keeping its id and `created_at` |
+| Has no `id` | A new address is created |
+| An existing address you did not list | It is deleted |
+
+Updating in place rather than deleting and re-inserting means a client holding an
+address id still has a valid one after an edit. An `id` belonging to a *different*
+contact is rejected with `422` rather than silently creating a duplicate.
+
+An `id` on create, or the same `id` twice in one list, is rejected with `422` —
+neither can mean anything, and accepting them silently would hide a client bug.
+Unknown keys anywhere in a contact or address body are also rejected rather than
+ignored, so a client still sending the old flat `city`/`state`/… fields is told
+they are gone instead of getting a `201` with the data quietly dropped.
+
+`PATCH` leaves addresses alone unless you send the key; send `[]` to remove them
+all. Deleting a contact deletes its addresses, enforced by both the ORM cascade and
+an `ON DELETE CASCADE` foreign key — `PRAGMA foreign_keys=ON` is set, so a delete
+that bypasses the ORM still cannot orphan rows.
+
+Each address also carries a computed `formatted` one-liner, and the contact carries
+`primary_address` — the first address, formatted — so a list view can show one line
+without unpacking the array. Both are derived, never stored, so neither can
+disagree with the addresses themselves.
 
 `photo` is a profile picture held as a base64 `data:` URL — `image/png`, `image/jpeg`,
 or `image/webp`, up to 256 KiB decoded. It is stored inline rather than as a file

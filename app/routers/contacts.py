@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from sqlalchemy.orm import Session
 
 from app import crud
+from app.crud import AddressWriteError
 from app.database import get_db
 from app.models import Contact
 from app.schemas import (
@@ -21,6 +22,14 @@ NOT_FOUND = {
     "model": ErrorResponse,
     "description": "No contact exists with that id.",
     "content": {"application/json": {"example": {"detail": "Contact 42 not found"}}},
+}
+UNKNOWN_ADDRESS = {
+    "model": ErrorResponse,
+    "description": "The address list is not something the server will act on: an "
+    "id that does not belong to this contact, the same id twice, or an id on create.",
+    "content": {
+        "application/json": {"example": {"detail": "Address 7 does not belong to this contact"}}
+    },
 }
 EMAIL_CONFLICT = {
     "model": ErrorResponse,
@@ -49,7 +58,10 @@ def _reject_duplicate_email(db: Session, email: str, *, exclude_id: int | None =
     operation_id="createContact",
     summary="Create a contact",
     response_description="The stored contact, including its new id and timestamps.",
-    responses={status.HTTP_409_CONFLICT: EMAIL_CONFLICT},
+    responses={
+        status.HTTP_409_CONFLICT: EMAIL_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: UNKNOWN_ADDRESS,
+    },
 )
 def create_contact(payload: ContactCreate, db: Session = Depends(get_db)) -> Contact:
     """
@@ -60,7 +72,10 @@ def create_contact(payload: ContactCreate, db: Session = Depends(get_db)) -> Con
     is rejected with `409 Conflict` rather than creating a second record.
     """
     _reject_duplicate_email(db, payload.email)
-    return crud.create_contact(db, payload)
+    try:
+        return crud.create_contact(db, payload)
+    except AddressWriteError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.get(
@@ -127,7 +142,11 @@ def get_contact(contact_id: int = CONTACT_ID, db: Session = Depends(get_db)) -> 
     operation_id="replaceContact",
     summary="Replace a contact",
     response_description="The contact after replacement.",
-    responses={status.HTTP_404_NOT_FOUND: NOT_FOUND, status.HTTP_409_CONFLICT: EMAIL_CONFLICT},
+    responses={
+        status.HTTP_404_NOT_FOUND: NOT_FOUND,
+        status.HTTP_409_CONFLICT: EMAIL_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: UNKNOWN_ADDRESS,
+    },
 )
 def replace_contact(
     payload: ContactReplace,
@@ -142,7 +161,10 @@ def replace_contact(
     """
     contact = _get_or_404(db, contact_id)
     _reject_duplicate_email(db, payload.email, exclude_id=contact_id)
-    return crud.replace_contact(db, contact, payload)
+    try:
+        return crud.replace_contact(db, contact, payload)
+    except AddressWriteError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.patch(
@@ -151,7 +173,11 @@ def replace_contact(
     operation_id="updateContact",
     summary="Partially update a contact",
     response_description="The contact after the update.",
-    responses={status.HTTP_404_NOT_FOUND: NOT_FOUND, status.HTTP_409_CONFLICT: EMAIL_CONFLICT},
+    responses={
+        status.HTTP_404_NOT_FOUND: NOT_FOUND,
+        status.HTTP_409_CONFLICT: EMAIL_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: UNKNOWN_ADDRESS,
+    },
 )
 def update_contact(
     payload: ContactUpdate,
@@ -168,7 +194,10 @@ def update_contact(
     contact = _get_or_404(db, contact_id)
     if payload.email is not None:
         _reject_duplicate_email(db, payload.email, exclude_id=contact_id)
-    return crud.update_contact(db, contact, payload)
+    try:
+        return crud.update_contact(db, contact, payload)
+    except AddressWriteError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.delete(
