@@ -485,3 +485,15 @@ def test_address_type_is_stored_as_its_label(client, payload):
 
     # The database holds "Work", matching the API, not the member name "WORK".
     assert stored == "Work"
+
+
+def test_primary_address_skips_an_address_with_nothing_in_it(client, payload):
+    body = _create(client, payload, addresses=[{"type": "Home"}, WORK])
+    # The blank Home address renders to "", so it is not the primary.
+    assert body["addresses"][0]["formatted"] == ""
+    assert body["primary_address"] == body["addresses"][1]["formatted"]
+
+
+def test_primary_address_is_null_when_no_address_renders(client, payload):
+    body = _create(client, payload, addresses=[{"type": "Home"}])
+    assert body["primary_address"] is None

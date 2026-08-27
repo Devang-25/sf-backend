@@ -342,9 +342,12 @@ class ContactRead(ContactBase):
 
     @computed_field(
         description=(
-            "The contact's first address on one line, or `null` when they have none. "
-            "Derived from `addresses` for list views — never stored, so it cannot "
-            "disagree with the addresses themselves."
+            "The first address that renders to a non-empty string, on one line, or "
+            "`null` when the contact has none that do. An address with every part "
+            "unset is skipped rather than surfacing as an empty string, so this is "
+            "always either something displayable or nothing. Derived from "
+            "`addresses` for list views — never stored, so it cannot disagree with "
+            "the addresses themselves."
         ),
         examples=["1 Market St, Suite 400, San Francisco, CA 94105, USA"],
     )
