@@ -11,11 +11,34 @@ def _normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-class UnknownAddressError(ValueError):
+class AddressWriteError(ValueError):
+    """A write supplied an address list the server will not act on."""
+
+
+class UnknownAddressError(AddressWriteError):
     """A write referenced an address id that does not belong to this contact."""
 
     def __init__(self, address_id: int) -> None:
         super().__init__(f"Address {address_id} does not belong to this contact")
+        self.address_id = address_id
+
+
+class DuplicateAddressError(AddressWriteError):
+    """A write listed the same address id more than once."""
+
+    def __init__(self, address_id: int) -> None:
+        super().__init__(f"Address {address_id} is listed more than once")
+        self.address_id = address_id
+
+
+class UnexpectedAddressIdError(AddressWriteError):
+    """A create supplied an address id, which cannot refer to anything yet."""
+
+    def __init__(self, address_id: int) -> None:
+        super().__init__(
+            f"Address {address_id} cannot be set when creating a contact; "
+            "omit `id` to create an address"
+        )
         self.address_id = address_id
 
 
@@ -33,6 +56,7 @@ def _sync_addresses(contact: Contact, payloads: list[AddressWrite]) -> None:
     """
     existing = {address.id: address for address in contact.addresses}
     reconciled: list[Address] = []
+    seen: set[int] = set()
 
     for payload in payloads:
         fields = payload.model_dump(exclude={"id"})
@@ -40,6 +64,12 @@ def _sync_addresses(contact: Contact, payloads: list[AddressWrite]) -> None:
         if payload.id is None:
             reconciled.append(Address(**fields))
             continue
+
+        if payload.id in seen:
+            # Two entries claiming the same row: the later one would silently win
+            # and the list would hold the same object twice.
+            raise DuplicateAddressError(payload.id)
+        seen.add(payload.id)
 
         address = existing.get(payload.id)
         if address is None:
@@ -106,6 +136,13 @@ def create_contact(db: Session, payload: ContactCreate) -> Contact:
     data = payload.model_dump(exclude={"addresses"})
     data["email"] = _normalize_email(data["email"])
     contact = Contact(**data)
+
+    for address in payload.addresses:
+        # There is nothing for an id to refer to yet, so accepting one silently
+        # would let a client think it had chosen the address's identity.
+        if address.id is not None:
+            raise UnexpectedAddressIdError(address.id)
+
     contact.addresses = [
         Address(**address.model_dump(exclude={"id"})) for address in payload.addresses
     ]

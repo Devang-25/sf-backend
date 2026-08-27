@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from sqlalchemy.orm import Session
 
 from app import crud
-from app.crud import UnknownAddressError
+from app.crud import AddressWriteError
 from app.database import get_db
 from app.models import Contact
 from app.schemas import (
@@ -25,7 +25,8 @@ NOT_FOUND = {
 }
 UNKNOWN_ADDRESS = {
     "model": ErrorResponse,
-    "description": "An address id in the body does not belong to this contact.",
+    "description": "The address list is not something the server will act on: an "
+    "id that does not belong to this contact, the same id twice, or an id on create.",
     "content": {
         "application/json": {"example": {"detail": "Address 7 does not belong to this contact"}}
     },
@@ -57,7 +58,10 @@ def _reject_duplicate_email(db: Session, email: str, *, exclude_id: int | None =
     operation_id="createContact",
     summary="Create a contact",
     response_description="The stored contact, including its new id and timestamps.",
-    responses={status.HTTP_409_CONFLICT: EMAIL_CONFLICT},
+    responses={
+        status.HTTP_409_CONFLICT: EMAIL_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: UNKNOWN_ADDRESS,
+    },
 )
 def create_contact(payload: ContactCreate, db: Session = Depends(get_db)) -> Contact:
     """
@@ -68,7 +72,10 @@ def create_contact(payload: ContactCreate, db: Session = Depends(get_db)) -> Con
     is rejected with `409 Conflict` rather than creating a second record.
     """
     _reject_duplicate_email(db, payload.email)
-    return crud.create_contact(db, payload)
+    try:
+        return crud.create_contact(db, payload)
+    except AddressWriteError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.get(
@@ -156,7 +163,7 @@ def replace_contact(
     _reject_duplicate_email(db, payload.email, exclude_id=contact_id)
     try:
         return crud.replace_contact(db, contact, payload)
-    except UnknownAddressError as exc:
+    except AddressWriteError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
@@ -189,7 +196,7 @@ def update_contact(
         _reject_duplicate_email(db, payload.email, exclude_id=contact_id)
     try:
         return crud.update_contact(db, contact, payload)
-    except UnknownAddressError as exc:
+    except AddressWriteError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 

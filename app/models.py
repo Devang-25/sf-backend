@@ -84,8 +84,16 @@ class Address(Base):
         ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
+    # `values_callable` stores the member *value* ("Work"), not its name ("WORK").
+    # Without it the column holds WORK while the API speaks Work, which anyone
+    # querying the database directly would have to know to translate.
     type: Mapped[AddressType] = mapped_column(
-        SAEnum(AddressType, name="address_type", validate_strings=True),
+        SAEnum(
+            AddressType,
+            name="address_type",
+            validate_strings=True,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
         nullable=False,
         default=AddressType.HOME,
     )

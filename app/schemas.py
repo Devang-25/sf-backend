@@ -84,6 +84,8 @@ def validate_photo_data_url(value: str | None) -> str | None:
 class AddressBase(BaseModel):
     """The parts of a postal address, plus what the address is for."""
 
+    model_config = ConfigDict(extra="forbid")
+
     type: AddressType = Field(
         default=AddressType.HOME,
         description="What this address is for. One of `Home`, `Work`, or `Other`.",
@@ -142,6 +144,11 @@ class AddressRead(AddressBase):
 
 class ContactBase(BaseModel):
     """Fields shared by every contact request and response."""
+
+    # Unknown keys are refused rather than dropped. The flat address fields used
+    # to live here, so a client still sending `city` would otherwise get a 200
+    # and silently lose the data it thought it saved.
+    model_config = ConfigDict(extra="forbid")
 
     first_name: str = Field(
         min_length=1,
@@ -258,7 +265,8 @@ class ContactUpdate(BaseModel):
     """
 
     model_config = ConfigDict(
-        json_schema_extra={"examples": [{"phone": "+1-415-555-0199", "job_title": "Chief Engineer"}]}
+        extra="forbid",
+        json_schema_extra={"examples": [{"phone": "+1-415-555-0199", "job_title": "Chief Engineer"}]},
     )
 
     first_name: str | None = Field(default=None, min_length=1, max_length=100, description="New given name.")

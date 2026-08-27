@@ -437,3 +437,51 @@ def test_list_includes_addresses_for_each_contact(client, payload):
 
     items = client.get(BASE).json()["items"]
     assert [len(item["addresses"]) for item in items] == [2, 1]
+
+
+def test_create_rejects_an_address_id(client, payload):
+    response = client.post(BASE, json={**payload, "addresses": [{**WORK, "id": 1}]})
+    assert response.status_code == 422
+    assert "cannot be set when creating" in response.json()["detail"]
+
+
+def test_put_rejects_the_same_address_id_twice(client, payload):
+    created = _create(client, payload, addresses=[WORK])
+    address_id = created["addresses"][0]["id"]
+
+    response = client.put(
+        f"{BASE}/{created['id']}",
+        json={
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "addresses": [{**WORK, "id": address_id}, {**HOME, "id": address_id}],
+        },
+    )
+    assert response.status_code == 422
+    assert "listed more than once" in response.json()["detail"]
+
+
+def test_unknown_contact_fields_are_rejected_not_ignored(client, payload):
+    # The flat address fields used to live on the contact. A client still sending
+    # them must be told, not silently handed a 201 with the data dropped.
+    response = client.post(BASE, json={**payload, "city": "San Francisco"})
+    assert response.status_code == 422
+
+
+def test_unknown_address_fields_are_rejected(client, payload):
+    response = client.post(BASE, json={**payload, "addresses": [{**WORK, "zip": "94105"}]})
+    assert response.status_code == 422
+
+
+def test_address_type_is_stored_as_its_label(client, payload):
+    from sqlalchemy import text
+
+    from app.database import SessionLocal
+
+    _create(client, payload, addresses=[WORK])
+    with SessionLocal() as db:
+        stored = db.execute(text("SELECT type FROM addresses")).scalar_one()
+
+    # The database holds "Work", matching the API, not the member name "WORK".
+    assert stored == "Work"

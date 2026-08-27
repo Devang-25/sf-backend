@@ -147,6 +147,12 @@ Updating in place rather than deleting and re-inserting means a client holding a
 address id still has a valid one after an edit. An `id` belonging to a *different*
 contact is rejected with `422` rather than silently creating a duplicate.
 
+An `id` on create, or the same `id` twice in one list, is rejected with `422` —
+neither can mean anything, and accepting them silently would hide a client bug.
+Unknown keys anywhere in a contact or address body are also rejected rather than
+ignored, so a client still sending the old flat `city`/`state`/… fields is told
+they are gone instead of getting a `201` with the data quietly dropped.
+
 `PATCH` leaves addresses alone unless you send the key; send `[]` to remove them
 all. Deleting a contact deletes its addresses, enforced by both the ORM cascade and
 an `ON DELETE CASCADE` foreign key — `PRAGMA foreign_keys=ON` is set, so a delete
